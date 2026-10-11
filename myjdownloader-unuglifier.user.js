@@ -8,18 +8,411 @@
 // @supportURL   https://github.com/xerexexe/myjdownloader-unuglifier/issues
 // @updateURL    https://raw.githubusercontent.com/xerexexe/myjdownloader-unuglifier/main/myjdownloader-unuglifier.user.js
 // @downloadURL  https://raw.githubusercontent.com/xerexexe/myjdownloader-unuglifier/main/myjdownloader-unuglifier.user.js
-// @version      1.0.5
-// @description  Light and dark themes, resizable columns, readable ETA and extraction status for MyJDownloader.
-// @description:de Hell- und Dunkelmodus, anpassbare Spalten und gut lesbare Download- und Entpackanzeigen für MyJDownloader.
+// @version      1.1.0
+// @description  Optional light/dark design, resizable columns, readable status and a Filecrypt Click’n’Load bridge for MyJDownloader.
+// @description:de Optionales Hell-/Dunkel-Design, anpassbare Spalten, lesbare Statusanzeigen und eine Filecrypt-Click’n’Load-Brücke für MyJDownloader.
 // @match        https://my.jdownloader.org/*
+// @match        https://filecrypt.cc/Container/*
+// @noframes
 // @grant        GM_addStyle
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_deleteValue
+// @grant        GM_addValueChangeListener
+// @grant        GM_registerMenuCommand
+// @grant        GM_openInTab
 // @run-at       document-start
 // ==/UserScript==
 
 // Copyright (c) 2026 Holger Teichmann. Released under the MIT License.
 
+// Copyright (c) 2026 Holger Teichmann. MIT License.
+(function installCnlBridge() {
+    'use strict';
+    const SETTINGS = 'mjd-unuglifier-settings-v1';
+    const REQUEST = 'mjd-unuglifier-cnl-request-v1';
+    const ACK = 'mjd-unuglifier-cnl-ack-v1';
+    const DESTINATION = 'mjd-unuglifier-cnl-destination-v1';
+    const MAX_AGE = 5 * 60 * 1000;
+    const isMyjd = location.origin === 'https://my.jdownloader.org';
+    const isFilecrypt = location.origin === 'https://filecrypt.cc' && /^\/Container\/[a-z0-9]+\.html$/i.test(location.pathname);
+    if (!isMyjd && !isFilecrypt) return;
+    const german = navigator.language.toLowerCase().startsWith('de');
+    const tr = (en, de) => german ? de : en;
+    const prefs = () => ({design: true, cnl: false, ...GM_getValue(SETTINGS, {})});
+    const deviceId = () => new URL(location.href).searchParams.get('deviceId') || '';
+    const validDevice = id => typeof id === 'string' && /^[a-z0-9-]{8,128}$/i.test(id);
+    const fresh = job => job && typeof job.id === 'string' && /^[a-f0-9-]{36}$/i.test(job.id) &&
+        Number.isFinite(job.created) && Date.now() >= job.created && Date.now() - job.created < MAX_AGE;
+    let sourceBusy = false;
+    let lastSourceJob = '';
+    let offered = '';
+
+    function validatePayload(key, crypted, name) {
+        if (typeof key !== 'string' || !/^[a-f0-9]{32}$/i.test(key) || typeof crypted !== 'string' ||
+            !crypted || crypted.length > 512 * 1024 || crypted.length % 4 || !/^[a-z0-9+/]+={0,2}$/i.test(crypted) ||
+            atob(crypted).length % 16 || typeof name !== 'string' || name.length > 1024) throw new Error('UNSUPPORTED');
+        return {key, crypted, name};
+    }
+    function cnlLink(job) {
+        const payload = validatePayload(job.key, job.crypted, job.name);
+        if (!/^https:\/\/filecrypt\.cc\/Container\/[a-z0-9]+\.html$/i.test(job.source)) throw new Error('UNSUPPORTED');
+        const data = JSON.stringify({crypted: payload.crypted, k: payload.key, package: payload.name, source: job.source});
+        const bytes = new TextEncoder().encode(data);
+        let hex = '';
+        for (const byte of bytes) hex += byte.toString(16).padStart(2, '0');
+        // This is input for JDownloader's DummyCNL decoder, never a browser navigation.
+        return 'https://dummycnl.jdownloader.org/#' + hex;
+    }
+    function parseForm(form) {
+        const code = form.getAttribute('onsubmit') || '';
+        const match = code.match(/CNLPOP\(\s*'([a-f0-9]{1,64})'\s*,\s*'([a-f0-9]{32})'\s*,\s*'([a-z0-9+/=]+)'\s*,\s*'((?:\\.|[^'\\])*)'\s*\)/i);
+        if (!match) throw new Error('UNSUPPORTED');
+        const name = match[4].replace(/\\(u[a-f0-9]{4}|x[a-f0-9]{2}|[\\'"nrt])/gi, (all, escape) => {
+            if (escape[0] === 'u' || escape[0] === 'x') return String.fromCharCode(parseInt(escape.slice(1), 16));
+            return ({n:'\n',r:'\r',t:'\t'})[escape] || escape;
+        });
+        return validatePayload(match[2], match[3], name);
+    }
+    function visible(el) { return Boolean(el?.isConnected && el.getClientRects().length); }
+    function panel(title, message, actions = []) {
+        document.getElementById('mjd-cnl-panel')?.remove();
+        const box = document.createElement('div');
+        box.id = 'mjd-cnl-panel';
+        box.setAttribute('role', 'region'); box.setAttribute('aria-label', title);
+        box.style.cssText = 'position:fixed;right:20px;bottom:100px;max-width:min(450px,calc(100vw - 40px));padding:18px;background:#ffcb43;color:#18343e;border:1px solid #d99b00;border-radius:10px;z-index:2147483000;box-shadow:0 4px 22px #0005;font:15px/1.5 system-ui,sans-serif;text-shadow:none';
+        const heading = document.createElement('strong'); heading.textContent = title;
+        const text = document.createElement('p'); text.textContent = message; text.style.cssText = 'margin:8px 0;overflow-wrap:anywhere;max-height:180px;overflow:auto;text-shadow:none';
+        const buttons = document.createElement('div'); buttons.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap';
+        for (const action of actions) {
+            const button = document.createElement('button'); button.textContent = action.label;
+            button.type = 'button'; button.style.cssText = 'padding:8px 12px;background:#18343e;color:white;border:0;border-radius:6px;font:600 14px system-ui;cursor:pointer;text-shadow:none';
+            button.addEventListener('click', () => action.run(button)); buttons.appendChild(button);
+        }
+        box.append(heading, text, buttons); (document.body || document.documentElement).appendChild(box);
+        return box;
+    }
+    function info(message) {
+        panel('UnUglifier · Click’n’Load', message, [{label: tr('Close','Schließen'), run: () => document.getElementById('mjd-cnl-panel')?.remove()}]);
+    }
+    function applyTheme(theme) {
+        if (!isMyjd || !['system','light','dark'].includes(theme)) return;
+        try { localStorage.setItem('mjd-layout-theme', theme); } catch {}
+        window.dispatchEvent(new StorageEvent('storage', {key: 'mjd-layout-theme', newValue: theme}));
+    }
+    GM_addStyle(`
+        .mjd-preferences {
+            box-sizing:border-box; padding:24px; min-width:0; max-width:720px;
+            background:var(--mjd-surface,#fff); color:var(--mjd-text,#263b3e);
+            border:1px solid var(--mjd-border,#c4d4da); border-radius:12px;
+            font:15px/1.5 system-ui,sans-serif; text-shadow:none !important;
+        }
+        .mjd-preferences * {box-sizing:border-box;text-shadow:none !important;}
+        .mjd-preferences h2 {margin:0 0 20px;font-size:24px;color:inherit;}
+        .mjd-preferences label {color:inherit;}
+        .mjd-preferences .mjd-preference-check {display:flex;align-items:center;gap:12px;margin:18px 0;cursor:pointer;}
+        .mjd-preferences input[type=checkbox] {width:18px !important;height:18px !important;margin:0;flex-shrink:0;accent-color:#197c8e;}
+        .mjd-preferences select {display:block;width:100%;max-width:320px;padding:10px;margin:8px 0 18px;background:var(--mjd-surface-soft,#f5fafb);color:inherit;border:1px solid var(--mjd-border,#c4d4da);border-radius:7px;font:inherit;}
+        .mjd-preferences button {padding:10px 16px;background:#197c8e;color:#fff;border:0;border-radius:7px;font:600 14px/1.5 system-ui;cursor:pointer;white-space:normal;}
+        .mjd-preferences button:hover {background:#116474;}
+        .mjd-preferences .mjd-preference-hint {font-size:13px;color:var(--mjd-muted,#526c77);margin:18px 0;}
+        .mjd-preferences .mjd-preference-actions {display:flex;flex-wrap:wrap;gap:10px;margin-top:20px;align-items:center;}
+        .mjd-preferences [role=status] {font-size:14px;}
+        #mjd-unuglifier-settings {width:min(540px,calc(100vw - 32px));}
+        #mjd-unuglifier-settings::backdrop {background:#0008;}
+        #mjd-unuglifier-settings-nav {display:flex !important;align-items:center;gap:10px;width:100%;min-height:42px;text-align:left;margin:0;padding:7px 9px !important;border:0;border-radius:7px;background:transparent;color:var(--mjd-text,#263b3e);font:600 13px/20px Arial,Helvetica,sans-serif !important;cursor:pointer;box-shadow:none !important;}
+        #mjd-unuglifier-settings-nav svg {width:24px;height:24px;flex:0 0 24px;}
+        #mjd-unuglifier-settings-nav:hover,#mjd-unuglifier-settings-nav[aria-expanded=true] {background:var(--mjd-selected,#daedf0);color:var(--mjd-link,#126c7a);}
+        #mjd-unuglifier-settings-nav:focus-visible {outline:2px solid var(--mjd-link,#126c7a);outline-offset:-2px;}
+        #mjd-unuglifier-settings-page {display:none !important;}
+        .GHS0TFHMT[data-mjd-preferences=open] {display:grid !important;grid-template-columns:230px minmax(0,1fr) !important;gap:18px !important;align-items:start !important;}
+        .GHS0TFHMT[data-mjd-preferences=open] > .GHS0TFHHT {display:none !important;}
+        .GHS0TFHMT[data-mjd-preferences=open] > .GHS0TFHKT {grid-column:1;grid-row:1;float:none !important;width:auto !important;}
+        .GHS0TFHMT[data-mjd-preferences=open] > .GHS0TFHKT a.GHS0TFHDT {background:transparent !important;}
+        .GHS0TFHMT[data-mjd-preferences=open] > #mjd-unuglifier-settings-page {display:block !important;grid-column:2;grid-row:1;}
+        @media(max-width:700px) {
+            .GHS0TFHMT[data-mjd-preferences=open] {grid-template-columns:minmax(0,1fr) !important;}
+            .GHS0TFHMT[data-mjd-preferences=open] > #mjd-unuglifier-settings-page {grid-column:1;grid-row:2;}
+            .mjd-preferences {padding:18px;}
+        }
+    `);
+    function renderSettings(container, onSave, onClose) {
+        container.classList.add('mjd-preferences');
+        const title = document.createElement('h2'); title.textContent = 'UnUglifier'; container.appendChild(title);
+        const initial = prefs();
+        const controls = {};
+        for (const [key, label] of [['design',tr('Use UnUglifier design','UnUglifier-Design verwenden')],['cnl',tr('Filecrypt Click’n’Load bridge','Filecrypt Click’n’Load-Brücke')]]) {
+            const row = document.createElement('label'); row.className = 'mjd-preference-check';
+            const input = document.createElement('input'); input.type = 'checkbox'; input.checked = initial[key];
+            controls[key] = input; row.append(input, document.createTextNode(label)); container.appendChild(row);
+        }
+        const themeLabel = document.createElement('label'); themeLabel.textContent = tr('Theme','Farbschema'); themeLabel.htmlFor = container.id + '-theme';
+        const theme = document.createElement('select'); theme.id = themeLabel.htmlFor;
+        for (const [value, label] of [['system',tr('Follow system','Wie das System')],['light',tr('Light','Hell')],['dark',tr('Dark','Dunkel')]]) theme.add(new Option(label,value));
+        let saved = prefs().theme;
+        try { saved ||= localStorage.getItem('mjd-layout-theme'); } catch {}
+        theme.value = ['system','light','dark'].includes(saved) ? saved : 'dark';
+        container.append(themeLabel,theme);
+        const target = document.createElement('p');
+        const updateTarget = () => {
+            const destination = GM_getValue(DESTINATION, null);
+            target.textContent = tr('CNL target: ','CNL-Ziel: ') + (!validDevice(destination?.deviceId)
+                ? tr('not selected','nicht ausgewählt') : destination.deviceId === deviceId()
+                ? tr('this connected device','dieses verbundene Gerät') : tr('another saved device','anderes gespeichertes Gerät'));
+        };
+        updateTarget(); container.appendChild(target);
+        if (isMyjd && validDevice(deviceId()) && location.hash.startsWith('#webinterface:')) {
+            const choose = document.createElement('button'); choose.textContent = tr('Use this device for Click’n’Load','Dieses Gerät für Click’n’Load verwenden');
+            choose.addEventListener('click', () => {
+                const id = deviceId(); if (!validDevice(id)) return;
+                GM_setValue(DESTINATION, {deviceId: id});
+                updateTarget();
+            }); choose.type = 'button'; container.appendChild(choose);
+        }
+        const hint = document.createElement('p'); hint.className = 'mjd-preference-hint';
+        hint.textContent = tr('Reload MyJDownloader after switching the design on or off. CNL prepares the native add-links dialog; you confirm the import there.', 'Nach dem Ein-/Ausschalten des Designs MyJDownloader neu laden. CNL bereitet den nativen Links-hinzufügen-Dialog vor; du bestätigst den Import dort.'); container.appendChild(hint);
+        const actions = document.createElement('div'); actions.className = 'mjd-preference-actions';
+        const status = document.createElement('span'); status.setAttribute('role','status');
+        const save = document.createElement('button'); save.textContent = tr('Save','Speichern');
+        save.type = 'button';
+        save.addEventListener('click', () => {
+            const designChanged = prefs().design !== controls.design.checked;
+            GM_setValue(SETTINGS, {design: controls.design.checked, cnl: controls.cnl.checked, theme: theme.value});
+            applyTheme(theme.value);
+            status.textContent = designChanged ? tr('Saved. Reload to apply the design change.','Gespeichert. Designänderung nach dem Neuladen wirksam.') : tr('Saved.','Gespeichert.');
+            onSave?.();
+        });
+        actions.appendChild(save);
+        if (onClose) {
+            const close = document.createElement('button'); close.type = 'button'; close.textContent = tr('Cancel','Abbrechen');
+            close.addEventListener('click', onClose); actions.appendChild(close);
+        }
+        actions.appendChild(status); container.appendChild(actions);
+    }
+    function settings() {
+        document.getElementById('mjd-unuglifier-settings')?.remove();
+        const dialog = document.createElement('dialog'); dialog.id = 'mjd-unuglifier-settings';
+        const close = () => {dialog.close();dialog.remove();};
+        renderSettings(dialog, close, close);
+        document.documentElement.appendChild(dialog); dialog.showModal();
+    }
+    function installSettingsPage() {
+        let pending = false;
+        function mount() {
+            pending = false;
+            if (!location.hash.startsWith('#webinterface:settings')) return;
+            const sidebar = document.querySelector('.GHS0TFHKT');
+            const host = sidebar?.parentElement;
+            if (!host?.classList.contains('GHS0TFHMT') || !host.querySelector('.GHS0TFHHT')) return;
+            if (!host.querySelector('#mjd-unuglifier-settings-page')) {
+                const section = document.createElement('section'); section.id = 'mjd-unuglifier-settings-page';
+                section.setAttribute('aria-label','UnUglifier'); renderSettings(section); host.appendChild(section);
+            }
+            if (!sidebar.querySelector('#mjd-unuglifier-settings-nav')) {
+                const button = document.createElement('button'); button.id = 'mjd-unuglifier-settings-nav';
+                button.type = 'button'; button.className = 'gwt-Anchor';
+                button.style.setProperty('font-family', getComputedStyle(sidebar.querySelector('a') || sidebar).fontFamily, 'important');
+                button.setAttribute('aria-expanded','false'); button.setAttribute('aria-controls','mjd-unuglifier-settings-page');
+                const icon = document.createElementNS('http://www.w3.org/2000/svg','svg');
+                icon.setAttribute('viewBox','0 0 24 24'); icon.setAttribute('aria-hidden','true'); icon.setAttribute('focusable','false');
+                const path = document.createElementNS('http://www.w3.org/2000/svg','path');
+                path.setAttribute('d','M3 6h6m4 0h8M3 12h12m4 0h2M3 18h3m4 0h11M9 3v6m6 0v6M6 15v6');
+                path.setAttribute('fill','none'); path.setAttribute('stroke','currentColor'); path.setAttribute('stroke-width','2'); path.setAttribute('stroke-linecap','round');
+                icon.appendChild(path);
+                const label = document.createElement('span'); label.textContent = 'UnUglifier'; button.append(icon,label);
+                button.addEventListener('click', () => {
+                    const section = host.querySelector('#mjd-unuglifier-settings-page');
+                    section.replaceChildren(); renderSettings(section);
+                    host.dataset.mjdPreferences = 'open'; button.setAttribute('aria-expanded','true');
+                });
+                // Keep the native controls and their handlers intact.
+                sidebar.insertBefore(button, sidebar.querySelector('a')?.nextSibling || null);
+                sidebar.addEventListener('click', event => {
+                    if (event.target.closest?.('a')) closePage();
+                });
+            }
+        }
+        function closePage() {
+            const host = document.querySelector('.GHS0TFHMT[data-mjd-preferences]');
+            if (host) delete host.dataset.mjdPreferences;
+            document.getElementById('mjd-unuglifier-settings-nav')?.setAttribute('aria-expanded','false');
+        }
+        function schedule() {
+            if (pending) return;
+            pending = true; queueMicrotask(mount);
+        }
+        const observer = new MutationObserver(schedule);
+        observer.observe(document.documentElement, {childList:true,subtree:true});
+        window.addEventListener('hashchange', () => {closePage();schedule();});
+        schedule();
+    }
+    GM_registerMenuCommand(tr('UnUglifier settings','UnUglifier-Einstellungen'), settings);
+    GM_addValueChangeListener(SETTINGS, (_key, _old, value) => {
+        applyTheme(value?.theme);
+        if (isMyjd && document.documentElement) offer();
+    });
+    applyTheme(prefs().theme);
+    document.addEventListener('click', event => {
+        if (isMyjd && event.target.closest?.('#mjd-theme-toggle')) queueMicrotask(() => {
+            try { GM_setValue(SETTINGS, {...prefs(), theme: localStorage.getItem('mjd-layout-theme')}); } catch {}
+        });
+    }, true);
+
+    async function sourceRequest(form) {
+        if (sourceBusy) return;
+        sourceBusy = true;
+        try {
+            if (!navigator.locks?.request) throw new Error('UNSUPPORTED');
+            await navigator.locks.request('mjd-unuglifier-cnl-source', {ifAvailable:true}, async lock => {
+            if (!lock) throw new Error('PENDING');
+            const destination = GM_getValue(DESTINATION, null);
+            if (!validDevice(destination?.deviceId)) throw new Error('NO_DEVICE');
+            const previous = GM_getValue(REQUEST, null);
+            if (fresh(previous)) throw new Error('PENDING');
+            if (previous) GM_deleteValue(REQUEST);
+            let payload = parseForm(form);
+            const season = document.getElementById('season_select')?.value || '';
+            const episode = document.getElementById('episode_select')?.value || '';
+            if (season || episode) {
+                const id = document.querySelector('[name="hidden_cnl_id"]')?.value;
+                if (!/^[a-f0-9]{1,64}$/i.test(id || '')) throw new Error('UNSUPPORTED');
+                const response = await fetch('/_CNL/' + id + '.html?season=' + encodeURIComponent(season) + '&episode=' + encodeURIComponent(episode), {
+                    credentials:'same-origin', redirect:'error', signal: AbortSignal.timeout(15000)
+                });
+                if (!response.ok) throw new Error('SELECTION');
+                const result = await response.json();
+                if (!result.success || !Array.isArray(result.data)) throw new Error('SELECTION');
+                payload = validatePayload(result.data[0], result.data[1], payload.name);
+            }
+            const job = {id: crypto.randomUUID(), created: Date.now(), deviceId: destination.deviceId,
+                source: location.origin + location.pathname, ...payload};
+            lastSourceJob = job.id;
+            GM_setValue(REQUEST, job);
+            GM_openInTab('https://my.jdownloader.org/?deviceId=' + encodeURIComponent(job.deviceId) + '#webinterface:links', {active:true, setParent:true});
+            info(tr('Package passed to MyJDownloader. Confirm it in the native add-links dialog.','Paket an MyJDownloader übergeben. Bitte im nativen Links-hinzufügen-Dialog bestätigen.'));
+            setTimeout(() => {if (GM_getValue(REQUEST, null)?.id === job.id) GM_deleteValue(REQUEST);}, MAX_AGE);
+            });
+        } catch (error) {
+            const messages = {
+                NO_DEVICE: tr('Open your device in MyJDownloader, then select it under Settings → UnUglifier.', 'Dein Gerät in MyJDownloader öffnen und unter Einstellungen → UnUglifier als CNL-Ziel auswählen.'),
+                PENDING: tr('Another package is waiting for confirmation in MyJDownloader. Finish or cancel it first.', 'Ein anderes Paket wartet in MyJDownloader auf Bestätigung. Bitte zuerst dort übernehmen oder abbrechen.'),
+                SELECTION: tr('Filecrypt could not provide the selected links. Nothing was sent.', 'Filecrypt konnte die gewählten Links nicht bereitstellen. Es wurde nichts gesendet.')
+            };
+            info(messages[error.message] || tr('This Filecrypt format is not supported. Nothing was sent.', 'Dieses Filecrypt-Format wird nicht unterstützt. Es wurde nichts gesendet.'));
+        } finally { sourceBusy = false; }
+    }
+    if (isFilecrypt) {
+        document.addEventListener('submit', event => {
+            if (!prefs().cnl || !(event.target instanceof HTMLFormElement) || !event.target.querySelector('#cnl_btn')) return;
+            event.preventDefault(); event.stopImmediatePropagation();
+            sourceRequest(event.target);
+        }, true);
+        GM_addValueChangeListener(ACK, (_key, _old, ack) => {
+            if (!ack || ack.id !== lastSourceJob || Date.now() - ack.at > MAX_AGE) return;
+            info(ack.state === 'prepared'
+                ? tr('The package is ready in the MyJDownloader dialog. Click Continue there to import it.', 'Das Paket liegt im MyJDownloader-Dialog bereit. Dort mit „Weiter“ hinzufügen.')
+                : tr('The handoff was cancelled. No links were submitted.', 'Übergabe abgebrochen. Es wurden keine Links hinzugefügt.'));
+        });
+        return;
+    }
+
+    function cancel(job) {
+        if (GM_getValue(REQUEST, null)?.id !== job.id) return;
+        GM_deleteValue(REQUEST); GM_setValue(ACK, {id: job.id, state:'cancelled', at:Date.now()});
+        document.getElementById('mjd-cnl-panel')?.remove();
+    }
+    async function waitFor(test) {
+        const deadline = Date.now() + 12000;
+        while (Date.now() < deadline) {
+            const value = test(); if (value) return value;
+            await new Promise(resolve => setTimeout(resolve, 150));
+        }
+        throw new Error('NOT_READY');
+    }
+    function addDialog() {
+        return Array.from(document.querySelectorAll('.gwt-DialogBox, .gwt-PopupPanel, [role="dialog"]')).find(el =>
+            visible(el) && /^(Links analysieren und hinzufügen|Analyze and add links|Analyse and add links)$/i.test(el.querySelector('h1,h2,.Caption')?.textContent.trim() || ''));
+    }
+    async function prepare(job, button) {
+        button.disabled = true;
+        if (!navigator.locks?.request) { info(tr('This browser cannot safely coordinate CNL tabs.', 'Dieser Browser kann CNL-Tabs nicht sicher koordinieren.')); return; }
+        try {
+            await navigator.locks.request('mjd-unuglifier-cnl-handoff', {ifAvailable:true}, async lock => {
+                if (!lock) throw new Error('IN_USE');
+                if (!prefs().cnl || !fresh(job) || GM_getValue(REQUEST, null)?.id !== job.id || deviceId() !== job.deviceId) throw new Error('EXPIRED');
+                const link = cnlLink(job);
+                if (location.hash !== '#webinterface:links') location.hash = '#webinterface:links';
+                const add = await waitFor(() => Array.from(document.querySelectorAll('button, a.gwt-Button, [role="button"]')).find(el => visible(el) && !el.disabled &&
+                    /^\+?\s*(Links hinzufügen|Add links)$/i.test(el.textContent.trim())));
+                let dialog = addDialog();
+                if (!dialog) {
+                    if (Array.from(document.querySelectorAll('.gwt-DialogBox,.gwt-PopupPanel,[role="dialog"],dialog')).some(el => visible(el) && el.id !== 'mjd-cnl-panel')) throw new Error('BUSY');
+                    add.click(); dialog = await waitFor(addDialog);
+                }
+                const field = dialog.querySelector('textarea');
+                if (!field || (field.value.trim() && field.value !== link)) throw new Error('BUSY');
+                if (deviceId() !== job.deviceId || GM_getValue(REQUEST, null)?.id !== job.id || !fresh(job)) throw new Error('EXPIRED');
+                const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+                setter.call(field, link);
+                field.dispatchEvent(new Event('input', {bubbles:true}));
+                field.dispatchEvent(new Event('change', {bubbles:true}));
+                // The native GWT dialog validates its text on keyup, not input/change alone.
+                field.dispatchEvent(new KeyboardEvent('keyup', {bubbles:true, key:'Backspace', code:'Backspace', keyCode:8, which:8}));
+                if (field.value !== link) throw new Error('NOT_READY');
+                await waitFor(() => {
+                    const next = Array.from(dialog.querySelectorAll('button')).find(el => /^(Weiter|Continue)$/i.test(el.textContent.trim()));
+                    return visible(next) && !next.disabled && field.value === link;
+                });
+                if (deviceId() !== job.deviceId || GM_getValue(REQUEST, null)?.id !== job.id || !fresh(job)) throw new Error('EXPIRED');
+                GM_deleteValue(REQUEST);
+                GM_setValue(ACK, {id:job.id,state:'prepared',at:Date.now()});
+                document.getElementById('mjd-cnl-panel')?.remove();
+                field.focus();
+                // Continue is deliberately left to the user. The existing refresh observes that native click.
+            });
+        } catch (error) {
+            const messages = {
+                BUSY: tr('The add-links dialog is already in use. Nothing was overwritten. Close it and try again.', 'Der Links-hinzufügen-Dialog ist bereits belegt. Nichts wurde überschrieben. Dialog schließen und erneut versuchen.'),
+                EXPIRED: tr('This handoff expired, was cancelled, or belongs to another device.', 'Diese Übergabe ist abgelaufen, abgebrochen oder gehört zu einem anderen Gerät.'),
+                IN_USE: tr('Another MyJDownloader tab is preparing this package.', 'Ein anderer MyJDownloader-Tab bereitet dieses Paket vor.'),
+                NOT_READY: tr('The dialog has not enabled Continue yet. No links were submitted. Try again or edit the link field once.', 'Der Dialog hat „Weiter“ noch nicht freigegeben. Es wurden keine Links hinzugefügt. Erneut versuchen oder das Linkfeld einmal bearbeiten.')
+            };
+            offered = '';
+            panel('UnUglifier · Click’n’Load', messages[error.message] || tr('The native dialog could not be prepared. No links were submitted.', 'Der native Dialog konnte nicht vorbereitet werden. Es wurden keine Links hinzugefügt.'), [
+                {label:tr('Try again','Erneut versuchen'),run:button=>prepare(job,button)},
+                {label:tr('Cancel','Abbrechen'),run:()=>cancel(job)}
+            ]);
+        }
+    }
+    function offer() {
+        if (!document.body) return;
+        const job = GM_getValue(REQUEST, null);
+        if (!job) return;
+        if (!fresh(job)) {GM_deleteValue(REQUEST);return;}
+        if (!prefs().cnl || job.deviceId !== deviceId() || job.id === offered) return;
+        try {cnlLink(job);} catch {return;}
+        offered = job.id;
+        panel('UnUglifier · Click’n’Load', job.name + '\n' + tr('Target: current connected device. Prepare the native dialog?', 'Ziel: aktuell verbundenes Gerät. Nativen Dialog vorbereiten?'), [
+            {label:tr('Open in LinkGrabber','Im Linksammler öffnen'),run:button=>prepare(job,button)},
+            {label:tr('Cancel','Abbrechen'),run:()=>cancel(job)}
+        ]);
+    }
+    GM_addValueChangeListener(REQUEST, () => {
+        if (!GM_getValue(REQUEST,null)) {document.getElementById('mjd-cnl-panel')?.remove();offered='';}
+        else if (document.documentElement) offer();
+    });
+    window.addEventListener('hashchange', offer);
+    window.addEventListener('focus', offer);
+    function startMyjd() { installSettingsPage(); offer(); }
+    if (document.documentElement) startMyjd();
+    else document.addEventListener('DOMContentLoaded', installSettingsPage, {once:true});
+    if (!document.body) document.addEventListener('DOMContentLoaded', offer, {once:true});
+})();
+
+
 (function boot() {
     'use strict';
+    if (location.origin !== 'https://my.jdownloader.org' || GM_getValue('mjd-unuglifier-settings-v1', {}).design === false) return;
 
     // document-start can run before the root element exists.
     if (!document.documentElement) {
@@ -32,7 +425,7 @@
         return;
     }
 
-    document.documentElement.dataset.mjdUserscriptVersion = '1.0.5';
+    document.documentElement.dataset.mjdUserscriptVersion = '1.1.0';
 
     installLinkCollectorRefresh();
     function installLinkCollectorRefresh() {
@@ -43,7 +436,7 @@
         let noticeTimer = null;
         let placementTimer = null;
         let emptyTarget = null;
-        const refreshDelays = [2000, 5000, 10000, 15000];
+        const refreshDelays = [3000, 5000, 10000, 15000];
 
         GM_addStyle(`
             #mjd-link-refresh-notice {
@@ -209,12 +602,12 @@
             pending = {
                 dialog, started: Date.now(), queued: Date.now(), waitForSubmit, baseline,
                 scope: location.href, attempts: 0, deadline: null,
-                nextRefreshAt: Date.now() + 2000, transition: null
+                nextRefreshAt: Date.now() + refreshDelays[0], transition: null
             };
 
             showNotice(waitForSubmit
                 ? 'Container ausgewählt. Nach dem Hinzufügen wird der Linksammler aktualisiert …'
-                : 'Linksammler wird in 2 Sekunden aktualisiert …');
+                : 'Linksammler wird in 3 Sekunden aktualisiert …');
             timer = setTimeout(check, 200);
         }
 
@@ -251,7 +644,7 @@
                 }
                 request.waitForSubmit = false;
                 request.started = Date.now();
-                request.nextRefreshAt = Date.now() + 2000;
+                request.nextRefreshAt = Date.now() + refreshDelays[0];
 
             }
             if (request.deadline !== null && Date.now() >= request.deadline) return finishWaiting();

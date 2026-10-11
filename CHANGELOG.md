@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.0 — 2026-10-11
+
+- Add an optional Filecrypt.cc Click’n’Load bridge to the selected MyJDownloader device.
+- Prepare the native add-links dialog without submitting automatically or overwriting existing links.
+- Trigger native text validation and wait for Continue to become enabled before acknowledging the handoff.
+- Add design, theme and CNL target controls to Settings → UnUglifier, with a matching menu icon, size and spacing.
+- Keep Tampermonkey settings as a fallback and provide German/English settings and CNL messages.
+- Change the first LinkGrabber refresh delay from two to three seconds.
+
 ## 1.0.5 — 2026-10-08
 
 - Keep LinkGrabber refresh on the selected device and collector view.
