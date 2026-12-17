@@ -2,7 +2,7 @@
 
 Optional light/dark design, resizable columns, readable download and extraction status, and Filecrypt Click’n’Load for [MyJDownloader](https://my.jdownloader.org/).
 
-**Version 1.1.0 · Holger Teichmann · MIT License**
+**Version 1.1.1 · Holger Teichmann · MIT License**
 
 [![Greasy Fork installs](https://img.shields.io/greasyfork/dt/598605?label=Greasy%20Fork%20installs)](https://greasyfork.org/en/scripts/598605-myjdownloader-unuglifier/stats)
 [![GitHub release downloads](https://img.shields.io/github/downloads/xerexexe/myjdownloader-unuglifier/total?label=GitHub%20release%20downloads)](https://github.com/xerexexe/myjdownloader-unuglifier/releases)
