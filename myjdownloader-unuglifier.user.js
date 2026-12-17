@@ -8,7 +8,7 @@
 // @supportURL   https://github.com/xerexexe/myjdownloader-unuglifier/issues
 // @updateURL    https://raw.githubusercontent.com/xerexexe/myjdownloader-unuglifier/main/myjdownloader-unuglifier.user.js
 // @downloadURL  https://raw.githubusercontent.com/xerexexe/myjdownloader-unuglifier/main/myjdownloader-unuglifier.user.js
-// @version      1.1.0
+// @version      1.1.1
 // @description  Optional light/dark design, resizable columns, readable status and a Filecrypt Click’n’Load bridge for MyJDownloader.
 // @description:de Optionales Hell-/Dunkel-Design, anpassbare Spalten, lesbare Statusanzeigen und eine Filecrypt-Click’n’Load-Brücke für MyJDownloader.
 // @match        https://my.jdownloader.org/*
@@ -66,13 +66,13 @@
     }
     function parseForm(form) {
         const code = form.getAttribute('onsubmit') || '';
-        const match = code.match(/CNLPOP\(\s*'([a-f0-9]{1,64})'\s*,\s*'([a-f0-9]{32})'\s*,\s*'([a-z0-9+/=]+)'\s*,\s*'((?:\\.|[^'\\])*)'\s*\)/i);
+        const match = code.match(/CNLPOP\(\s*(?<idQuote>['"])[a-f0-9]{1,64}\k<idQuote>\s*,\s*(?<keyQuote>['"])(?<key>[a-f0-9]{32})\k<keyQuote>\s*,\s*(?<dataQuote>['"])(?<crypted>[a-z0-9+/=]+)\k<dataQuote>\s*,\s*(?<nameQuote>['"])(?<name>(?:\\.|(?!\k<nameQuote>)[^\\\r\n])*)\k<nameQuote>\s*\)/i);
         if (!match) throw new Error('UNSUPPORTED');
-        const name = match[4].replace(/\\(u[a-f0-9]{4}|x[a-f0-9]{2}|[\\'"nrt])/gi, (all, escape) => {
+        const name = match.groups.name.replace(/\\(u[a-f0-9]{4}|x[a-f0-9]{2}|[\\'"nrt])/gi, (all, escape) => {
             if (escape[0] === 'u' || escape[0] === 'x') return String.fromCharCode(parseInt(escape.slice(1), 16));
             return ({n:'\n',r:'\r',t:'\t'})[escape] || escape;
         });
-        return validatePayload(match[2], match[3], name);
+        return validatePayload(match.groups.key, match.groups.crypted, name);
     }
     function visible(el) { return Boolean(el?.isConnected && el.getClientRects().length); }
     function panel(title, message, actions = []) {
